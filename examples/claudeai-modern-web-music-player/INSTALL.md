@@ -8,7 +8,7 @@
 
 把下面这句话发给任何能执行命令的 AI（Claude Code、Cursor 等）：
 
-> 克隆 https://github.com/1014865973chen-dot/musicdl.git ，进入仓库后执行
+> 克隆 https://github.com/1014865973chen-dot/music-player.git ，进入仓库后执行
 > `bash examples/claudeai-modern-web-music-player/deploy/build_dmg.sh`，
 > 等桌面上的 dmg 生成后挂载安装到应用程序并打开；如遇到权限或 Python 缺失问题就自行解决。
 
@@ -17,8 +17,8 @@ AI 需要做的全部事情脚本都自动化了：选 Python → 装依赖 → 
 ## 手动安装（不依赖 AI）
 
 ```bash
-git clone https://github.com/1014865973chen-dot/musicdl.git
-cd musicdl
+git clone https://github.com/1014865973chen-dot/music-player.git
+cd music-player
 bash examples/claudeai-modern-web-music-player/deploy/build_dmg.sh
 ```
 
