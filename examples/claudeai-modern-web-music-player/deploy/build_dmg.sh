@@ -100,13 +100,17 @@ WINFILE="$STATE/window.pid"
 VERFILE="$STATE/version"
 LOG="$STATE/server.log"
 
-VER="$(defaults read "${APP_DIR}/Contents/Info" CFBundleShortVersionString 2>/dev/null || echo unknown)"
+VER="$(defaults read "${APP_DIR}/Info" CFBundleShortVersionString 2>/dev/null \
+      || /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${APP_DIR}/Info.plist" 2>/dev/null \
+      || echo unknown)"
 
 alive() { [ -f "$1" ] && kill -0 "$(cat "$1" 2>/dev/null)" 2>/dev/null; }
 
-# ---- 已有窗口实例：激活前置，不再新开 ----
+# ---- 已有窗口实例：通知 gui.py 重新显示窗口（隐藏后 frontmost 叫不醒，靠 show.requested）----
 if alive "$WINFILE"; then
     WPID="$(cat "$WINFILE")"
+    mkdir -p "$STATE"
+    touch "$STATE/show.requested"
     osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $WPID) to true" 2>/dev/null
     exit 0
 fi
