@@ -1021,7 +1021,11 @@ let dlCount = 0;
 const fab = document.createElement('button');
 fab.className = 'dl-fab'; fab.title = '下载列表';
 fab.innerHTML = `${ICON_DL}<span>下载管理</span><span class="badge">0</span>`;
-fab.onclick = () => { $('#dlDrawer').classList.toggle('open'); $('#lyricsPanel').classList.remove('open'); };
+fab.onclick = () => {
+  $('#dlDrawer').classList.toggle('open');
+  $('#lyricsPanel').classList.remove('open');
+  if ($('#dlDrawer').classList.contains('open')) refreshCacheFoot();
+};
 $('#sidebar').appendChild(fab);
 $('#dlClose').onclick = () => $('#dlDrawer').classList.remove('open');
 
@@ -1089,6 +1093,26 @@ function trackDownload(id, item, btn) {
   es.onerror = () => { es.close(); if (btn) btn.classList.remove('busy'); };
 }
 function mb(b) { return (b / 1048576).toFixed(1) + 'MB'; }
+
+/* 播放缓存（听过的歌落盘，下次不走网络）：下载面板底部显示用量 + 清空 */
+function renderCacheFoot(info) {
+  const el = $('#dlFoot');
+  if (!info) { el.innerHTML = ''; return; }
+  const sizeText = info.bytes >= 1073741824
+    ? (info.bytes / 1073741824).toFixed(2) + 'GB' : mb(info.bytes);
+  el.innerHTML = `<span class="cache-txt">播放缓存 ${info.count} 首 · ${sizeText}</span>` +
+    (info.count ? '<button type="button" class="cache-clear">清空缓存</button>' : '');
+  const btn = el.querySelector('.cache-clear');
+  if (btn) btn.onclick = async () => {
+    btn.disabled = true;
+    const r = await fetch('/api/cache/clear', { method: 'POST' }).then(x => x.json()).catch(() => null);
+    if (r && r.ok) { toast(`已释放 ${mb(r.freed || 0)}`); refreshCacheFoot(); }
+    else { btn.disabled = false; toast('清空失败'); }
+  };
+}
+function refreshCacheFoot() {
+  fetch('/api/cache').then(r => r.json()).then(renderCacheFoot).catch(() => renderCacheFoot(null));
+}
 
 /* ------------------------------------------------------------------ */
 /* misc                                                                */

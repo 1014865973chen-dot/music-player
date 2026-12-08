@@ -18,6 +18,7 @@ import time
 import uuid
 import json
 import queue
+import hashlib
 import threading
 import requests
 from flask import Flask, request, Response, jsonify, send_from_directory, stream_with_context
@@ -28,7 +29,7 @@ from musicdl import musicdl
 # ---------------------------------------------------------------------------
 # configuration
 # ---------------------------------------------------------------------------
-APP_VERSION = '3.8.1'   # 每次改动 +1（功能 +0.1，修复 +0.0.1）
+APP_VERSION = '3.9.0'   # 每次改动 +1（功能 +0.1，修复 +0.0.1）
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(HERE, 'static')
@@ -613,9 +614,103 @@ def api_search():
                     headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
 
 
+# ---------------------------------------------------------------------------
+# play cache: stream-through a song to disk; replay the same song from local
+# ---------------------------------------------------------------------------
+PLAY_CACHE_DIR = os.path.join(DATA_DIR, 'play_cache')
+PLAY_CACHE_MAX = 2 * 1024 ** 3   # 2GB，超过按最旧淘汰
+os.makedirs(PLAY_CACHE_DIR, exist_ok=True)
+
+
+def _cache_path(song, source):
+    ident = '|'.join(str(getattr(song, a, '') or '')
+                     for a in ('identifier', 'song_name', 'singers'))
+    key = hashlib.md5(f'{source}|{ident}'.encode('utf-8')).hexdigest()[:16]
+    ext = (str(getattr(song, 'ext', '') or 'mp3')).lstrip('.').lower()
+    if ext not in RESULT_EXT_TO_MIME:
+        ext = 'mp3'
+    return os.path.join(PLAY_CACHE_DIR, f'{key}.{ext}')
+
+
+def _cache_evict():
+    """最旧优先删，直到总大小回到上限内（尽力而为，出错忽略）。"""
+    try:
+        entries = []
+        total = 0
+        for fn in os.listdir(PLAY_CACHE_DIR):
+            p = os.path.join(PLAY_CACHE_DIR, fn)
+            try:
+                if fn.endswith('.part') or not os.path.isfile(p):
+                    continue
+                st = os.stat(p)
+                entries.append((st.st_mtime, st.st_size, p))
+                total += st.st_size
+            except OSError:
+                continue
+        entries.sort()  # 最旧在前
+        i = 0
+        while total > PLAY_CACHE_MAX and i < len(entries):
+            _, size, p = entries[i]
+            i += 1
+            try:
+                os.remove(p)
+                total -= size
+            except OSError:
+                pass
+    except Exception:
+        pass
+
+
+def _local_file_response(path, content_type):
+    '''Serve a cached file with Range support (for seeking).'''
+    size = os.path.getsize(path)
+    range_header = request.headers.get('Range')
+    m = re.match(r'bytes=(\d*)-(\d*)', (range_header or '').strip()) if range_header else None
+    if m:
+        start = int(m.group(1)) if m.group(1) else 0
+        end = int(m.group(2)) if m.group(2) else size - 1
+        if start >= size or end >= size or start > end:
+            return Response(status=416, headers={'Content-Range': f'bytes */{size}'})
+        length = end - start + 1
+
+        def gen():
+            with open(path, 'rb') as fp:
+                fp.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = fp.read(min(64 * 1024, remaining))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                    yield chunk
+
+        return Response(gen(), status=206, headers={
+            'Content-Type': content_type, 'Content-Length': str(length),
+            'Content-Range': f'bytes {start}-{end}/{size}',
+            'Accept-Ranges': 'bytes', 'Cache-Control': 'no-cache',
+        })
+
+    def gen_full():
+        with open(path, 'rb') as fp:
+            while True:
+                chunk = fp.read(64 * 1024)
+                if not chunk:
+                    break
+                yield chunk
+
+    return Response(gen_full(), status=200, headers={
+        'Content-Type': content_type, 'Content-Length': str(size),
+        'Accept-Ranges': 'bytes', 'Cache-Control': 'no-cache',
+    })
+
+
 @app.route('/api/stream/<token>')
 def api_stream(token):
-    '''Proxy the upstream audio with Range support so <audio> can seek.'''
+    '''Proxy the upstream audio with Range support so <audio> can seek.
+
+    播放时同步把整首歌落到本地缓存（play_cache），下次播放同一首歌直接走本地，
+    不再经过网络。只有"从头完整拉完"的才会入库；中途拖动/关闭的不缓存。
+    '''
     entry = REGISTRY.get(token)
     if not entry:
         return 'expired', 404
@@ -623,6 +718,13 @@ def api_stream(token):
     url = getattr(song, 'download_url', None)
     if not isinstance(url, str) or not url.startswith('http'):
         return 'no audio url', 404
+
+    ext = (str(song.ext) or 'mp3').lstrip('.').lower()
+    mime = RESULT_EXT_TO_MIME.get(ext, 'application/octet-stream')
+
+    cpath = _cache_path(song, entry['source'])
+    if os.path.isfile(cpath) and os.path.getsize(cpath) > 0:
+        return _local_file_response(cpath, mime)
 
     upstream_headers = dict(entry['headers'])
     range_header = request.headers.get('Range')
@@ -635,9 +737,19 @@ def api_stream(token):
     except Exception as err:
         return f'upstream error: {err}', 502
 
-    ext = (str(song.ext) or 'mp3').lstrip('.').lower()
+    # 只有从头开始的整首请求才写缓存；拖动产生的分段 Range 不缓存
+    cacheable = (range_header is None or range_header.strip() == 'bytes=0-') and up.status_code == 200
+    total = 0
+    if cacheable:
+        try:
+            total = int(up.headers.get('Content-Length') or 0)
+        except ValueError:
+            total = 0
+        if total <= 0:
+            cacheable = False
+
     resp_headers = {
-        'Content-Type': RESULT_EXT_TO_MIME.get(ext, 'application/octet-stream'),
+        'Content-Type': mime,
         'Accept-Ranges': 'bytes',
         'Cache-Control': 'no-cache',
     }
@@ -646,15 +758,79 @@ def api_stream(token):
             resp_headers[h] = up.headers[h]
 
     def generate():
+        tmp = f'{cpath}.{uuid.uuid4().hex[:8]}.part' if cacheable else None
+        fp = None
+        got = 0
+        ok = True
         try:
+            if tmp:
+                try:
+                    fp = open(tmp, 'wb')
+                except OSError:
+                    fp = None
+                    ok = False
             for chunk in up.iter_content(chunk_size=64 * 1024):
                 if chunk:
+                    if fp:
+                        try:
+                            fp.write(chunk)
+                            got += len(chunk)
+                        except OSError:
+                            ok = False
                     yield chunk
         finally:
             up.close()
+            if fp:
+                try:
+                    fp.close()
+                except OSError:
+                    pass
+                if ok and got >= total and total > 0:
+                    try:
+                        os.replace(tmp, cpath)
+                        threading.Thread(target=_cache_evict, daemon=True).start()
+                    except OSError:
+                        pass
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
 
     return Response(stream_with_context(generate()), status=up.status_code,
                     headers=resp_headers)
+
+
+@app.route('/api/cache')
+def api_cache_get():
+    total, count = 0, 0
+    try:
+        for fn in os.listdir(PLAY_CACHE_DIR):
+            p = os.path.join(PLAY_CACHE_DIR, fn)
+            if fn.endswith('.part') or not os.path.isfile(p):
+                continue
+            total += os.path.getsize(p)
+            count += 1
+    except OSError:
+        pass
+    return jsonify({'bytes': total, 'count': count, 'max': PLAY_CACHE_MAX})
+
+
+@app.route('/api/cache/clear', methods=['POST'])
+def api_cache_clear():
+    freed = 0
+    try:
+        for fn in os.listdir(PLAY_CACHE_DIR):
+            p = os.path.join(PLAY_CACHE_DIR, fn)
+            if not os.path.isfile(p):
+                continue
+            try:
+                freed += os.path.getsize(p)
+                os.remove(p)
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return jsonify({'ok': True, 'freed': freed})
 
 
 @app.route('/api/cover/<token>')
