@@ -19,33 +19,38 @@ mkdir -p "$APP/Contents/MacOS" "$RES/app" "$RES/site-packages"
 
 echo "==> 版本 $VER"
 
-# ---------------------------------------------------------------- 1. Python
-# pywebview 需要官方 framework 构建或 Homebrew 的 Python（系统 /usr/bin/python3 无 pywebview wheel 支持）
-PY="${PYTHON:-}"
-pick_py() {
-  for c in /Library/Frameworks/Python.framework/Versions/3.*/bin/python3.* \
-           /opt/homebrew/bin/python3.* /usr/local/bin/python3.* "$(command -v python3 || true)"; do
-    [ -x "$c" ] || continue
-    if "$c" -c 'import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)' 2>/dev/null; then
-      PY="$c"; return 0
-    fi
-  done
-  return 1
-}
-[ -n "$PY" ] || pick_py
-[ -n "$PY" ] || { echo "未找到 Python >= 3.10，请先安装：brew install python@3.12（或从 python.org 下载）"; exit 1; }
-echo "==> 解释器 $PY"
+# ---------------------------------------------------------------- 1. 内置 Python 运行时（python-build-standalone）
+# app 自带 CPython + 双架构 site-packages，收的人无需安装任何 Python，arm64/Intel 通用。
+PBS_TAG="20261201"
+PBS_PY="3.12.16"
+CACHE="$HOME/Library/Caches/buchi-chaqu-build"
+mkdir -p "$CACHE"
+echo "==> 下载内置 Python ${PBS_PY}（arm64 + x86_64，已缓存则跳过）"
+for pbs_arch in aarch64 x86_64; do
+  TGZ="$CACHE/cpython-${PBS_PY}+${PBS_TAG}-${pbs_arch}-apple-darwin-install_only.tar.gz"
+  if [ ! -f "$TGZ" ]; then
+    curl -fL --retry 3 --max-time 600 -o "$TGZ.part" \
+      "https://github.com/astral-sh/python-build-standalone/releases/download/${PBS_TAG}/cpython-${PBS_PY}+${PBS_TAG}-${pbs_arch}-apple-darwin-install_only.tar.gz"
+    mv "$TGZ.part" "$TGZ"
+  fi
+done
+# 解包到 app：Contents/Resources/python/{arm64,x86_64}/python/bin/python3
+mkdir -p "$RES/python/arm64" "$RES/python/x86_64"
+tar -xzf "$CACHE/cpython-${PBS_PY}+${PBS_TAG}-aarch64-apple-darwin-install_only.tar.gz" -C "$RES/python/arm64"
+tar -xzf "$CACHE/cpython-${PBS_PY}+${PBS_TAG}-x86_64-apple-darwin-install_only.tar.gz" -C "$RES/python/x86_64"
+# 构建驱动解释器（本脚本内的 pip 都用它，保证 wheel ABI 是 cp312）
+DRV="$RES/python/x86_64/python/bin/python3"   # 任何 Mac 可跑（arm64 上走 Rosetta；纯下载 wheel 不执行安装钩子）
+if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = "1" ]; then
+  # Apple Silicon 无 Rosetta 时退回 arm 驱动
+  "$DRV" --version >/dev/null 2>&1 || DRV="$RES/python/arm64/python/bin/python3"
+fi
+"$DRV" -m ensurepip --upgrade >/dev/null 2>&1 || true
+echo "==> 驱动解释器 $DRV ($("$DRV" --version 2>&1))"
 
-# ---------------------------------------------------------------- 2. 依赖
-echo "==> 安装依赖到 site-packages（首次较慢，请耐心等待）"
-"$PY" -m pip install --quiet --disable-pip-version-check --target "$RES/site-packages" \
-  "musicdl==2.14.2" flask "pywebview==6.2.1"
-
-# ---- 2.5 瘦身：只保留本项目 4 个音源用到的代码/依赖（405M -> ~137M）----
-echo "==> 裁剪无用音源与重型依赖"
-SP="$RES/site-packages"
-# musicdl 只注册咪咕/网易云/酷我/QQ 四个客户端
-cat > "$SP/musicdl/modules/sources/__init__.py" <<'PRUNED'
+# ---------------------------------------------------------------- 2. 依赖（双架构 site-packages，只装用到的包）
+prune_musicdl() {   # $1 = site-packages 目录
+  SP="$1"
+  cat > "$SP/musicdl/modules/sources/__init__.py" <<'PRUNED'
 '''initialize — pruned for 不如吃茶去: only 4 sources'''
 from .qq import QQMusicClient
 from .kuwo import KuwoMusicClient
@@ -64,15 +69,59 @@ class MusicClientBuilder(BaseModuleBuilder):
 
 BuildMusicClient = MusicClientBuilder().build
 PRUNED
-# 未被裁剪后 __init__ 引用的客户端模块与榜单/歌单聚合模块
-find "$SP/musicdl/modules/sources" -name '*.py' ! -name '__init__.py' \
-  ! -name 'qq.py' ! -name 'kuwo.py' ! -name 'migu.py' ! -name 'netease.py' ! -name 'base.py' -delete
-rm -rf "$SP/musicdl/modules/audiobooks" "$SP/musicdl/modules/common" "$SP/musicdl/modules/thirdpartysites"
-# 重依赖：nodejs_wheel(202M)/av(65M)/ytmusicapi 只在被删客户端里用到
-rm -rf "$SP/nodejs_wheel" "$SP/av" "$SP/ytmusicapi" "$SP/av-"*.dist-info "$SP/nodejs_wheel-"*.dist-info "$SP/ytmusicapi-"*.dist-info
-rm -f "$SP/bin/node" "$SP/bin/npm" "$SP/bin/npx" "$SP/bin/corepack" "$SP/bin/pyav" "$SP/bin/ytmusicapi"
-# 清理源码 pyc 缓存，避免引用已删模块
-find "$SP" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
+  find "$SP/musicdl/modules/sources" -name '*.py' ! -name '__init__.py' \
+    ! -name 'qq.py' ! -name 'kuwo.py' ! -name 'migu.py' ! -name 'netease.py' ! -name 'base.py' -delete
+  rm -rf "$SP/musicdl/modules/audiobooks" "$SP/musicdl/modules/common" "$SP/musicdl/modules/thirdpartysites"
+  find "$SP" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
+}
+
+install_arch() {    # $1 = arm64|x86_64
+  SP="$RES/site-packages/$1"
+  mkdir -p "$SP"
+  case "$1" in
+    arm64)  PLAT="--platform macosx_11_0_arm64" ;;
+    x86_64) PLAT="--platform macosx_10_13_x86_64" ;;
+  esac
+  BINO="--python-version 312 --implementation cp --only-binary=:all: --platform macosx_10_13_universal2 --platform macosx_12_0_universal2"
+  echo "==> 安装 $1 依赖"
+  # musicdl：--no-deps（避开 av/nodejs-wheel/ytmusicapi 等重依赖），下方显式列运行时所需
+  "$DRV" -m pip install --quiet --disable-pip-version-check --target "$SP" --no-deps "musicdl==2.14.2"
+  # pywebview 及其 macOS 后端
+  "$DRV" -m pip install --quiet --disable-pip-version-check --target "$SP" $BINO $PLAT --no-deps pywebview==6.2.1 bottle typing-extensions
+  "$DRV" -m pip install --quiet --disable-pip-version-check --target "$SP" $BINO $PLAT pyobjc-core pyobjc-framework-Cocoa pyobjc-framework-Quartz pyobjc-framework-WebKit
+  "$DRV" -m pip install --quiet --disable-pip-version-check --target "$SP" --no-deps proxy_tools   # 纯 py，无 wheel
+  # musicdl 四源运行所需 + flask
+  "$DRV" -m pip install --quiet --disable-pip-version-check --target "$SP" $BINO $PLAT \
+    click json-repair prettytable pycryptodomex pycryptodome orjson requests cryptography \
+    fake-useragent pathvalidate rich emoji bleach beautifulsoup4 aigpy mutagen m3u8 tinytag \
+    curl-cffi platformdirs lxml prompt-toolkit brotli filetype puremagic websocket-client \
+    tabulate flask werkzeug itsdangerous blinker certifi charset-normalizer idna urllib3 \
+    soupsieve webencodings colorama markdown-it-py mdurl wcwidth pycparser cffi
+  "$DRV" -m pip install --quiet --disable-pip-version-check --target "$SP" $BINO $PLAT --no-deps pywidevine
+  "$DRV" -m pip install --quiet --disable-pip-version-check --target "$SP" --no-deps "construct==2.8.8" pymp4 protobuf
+  prune_musicdl "$SP"
+}
+install_arch arm64
+install_arch x86_64
+rm -rf "$RES/site-packages/__pycache__"   # 步骤 18 建的空目录
+
+# ---- 2.6 瘦身内置运行时：静态库/头文件/交互工具/测试模块运行时都不需要 ----
+echo "==> 清理内置 Python 冗余文件"
+for RT in "$RES/python/arm64/python" "$RES/python/x86_64/python"; do
+  rm -f  "$RT/lib/libpython3.12.a"
+  rm -rf "$RT/include" "$RT/share"
+  rm -rf "$RT/lib/python3.12/test" "$RT/lib/python3.12/idlelib" \
+         "$RT/lib/python3.12/turtledemo" "$RT/lib/python3.12/lib2to3" \
+         "$RT/lib/python3.12/ensurepip" "$RT/lib/python3.12/tkinter" \
+         "$RT/lib/python3.12/curses"
+  rm -rf "$RT/lib/python3.12/site-packages/pip" "$RT/lib/python3.12/site-packages/setuptools" \
+         "$RT/lib/python3.12/site-packages/wheel" "$RT/lib/python3.12/site-packages"/pip-*.dist-info \
+         "$RT/lib/python3.12/site-packages"/setuptools-*.dist-info "$RT/lib/python3.12/site-packages"/wheel-*.dist-info
+  find "$RT" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
+done
+for SP in "$RES/site-packages/arm64" "$RES/site-packages/x86_64"; do
+  rm -rf "$SP/bin"
+done
 
 # ---------------------------------------------------------------- 3. 源码
 cp "$HERE/app.py" "$HERE/gui.py" "$RES/app/"
@@ -124,7 +173,11 @@ cat > "$APP/Contents/MacOS/launcher" <<'LAUNCHER'
 APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 RES="$APP_DIR/Resources"
 STATE="$HOME/Library/Application Support/不如吃茶去"
-PY="__PY_PATH__"
+# 内置 Python：按芯片选架构（sysctl 判断，避免 Rosetta 下 uname -m 误报）
+if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = "1" ]; then ARCH=arm64; else ARCH=x86_64; fi
+PY="$RES/python/$ARCH/python/bin/python3"
+SPATH="$RES/site-packages/$ARCH"
+[ -x "$PY" ] || { ARCH=x86_64; PY="$RES/python/$ARCH/python/bin/python3"; SPATH="$RES/site-packages/$ARCH"; }
 
 mkdir -p "$STATE"
 PIDFILE="$STATE/server.pid"
@@ -165,7 +218,7 @@ else
     [ -z "$PORT" ] && PORT=8080
     cd "$STATE"  # 可写目录：musicdl 需要创建 musicdl_outputs
     MUSICDL_DOWNLOAD_DIR="$HOME/Music/不如吃茶去" \
-    PYTHONPATH="$RES/site-packages" \
+    PYTHONPATH="$SPATH" \
     PORT="$PORT" \
     nohup "$PY" "$RES/app/app.py" >>"$LOG" 2>&1 &
     echo $! > "$PIDFILE"
@@ -175,7 +228,7 @@ else
 fi
 
 # ---- 窗口（关窗只隐藏，由 gui.py 拦截；wait 到进程真正退出）----
-PYTHONPATH="$RES/site-packages" "$PY" "$RES/app/gui.py" "$PORT" &
+PYTHONPATH="$SPATH" "$PY" "$RES/app/gui.py" "$PORT" &
 GUI_PID=$!
 echo "$GUI_PID" > "$WINFILE"
 wait "$GUI_PID"
@@ -186,7 +239,6 @@ if [ "$STARTED" = "1" ]; then
     rm -f "$PIDFILE"
 fi
 LAUNCHER
-sed -i '' "s|__PY_PATH__|$PY|" "$APP/Contents/MacOS/launcher"
 chmod +x "$APP/Contents/MacOS/launcher"
 
 # ---------------------------------------------------------------- 7. 辅助：停止服务
@@ -201,7 +253,9 @@ fi
 STOP
 chmod +x "$STAGE/停止${APP_NAME}服务.command"
 
-# ---------------------------------------------------------------- 8. dmg
+# ---------------------------------------------------------------- 8. 签名 & dmg
+echo "==> ad-hoc 签名（arm64 强制要求有效签名，内置 Python 二进制重签一遍保险）"
+codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || echo "   （codesign 失败，继续打包——本机可运行，他人首次右键打开即可）"
 echo "==> 打包 dmg"
 rm -f "$OUT"
 hdiutil create -volname "${APP_NAME} ${VER}" -srcfolder "$STAGE" -ov -format UDZO "$OUT" >/dev/null

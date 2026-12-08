@@ -37,7 +37,8 @@ bash examples/claudeai-modern-web-music-player/deploy/build_dmg.sh
 若提示"无法验证开发者"：右键 app → 打开，或
 `xattr -dr com.apple.quarantine /Applications/不如吃茶去.app`。
 
-要求：macOS 11+、Python ≥ 3.10（`brew install python@3.12` 或 python.org 安装包）、有网络。
+要求：macOS 11+，Apple Silicon 与 Intel 通用；app 内置 Python 运行时，**收到 dmg 的人不需要装任何东西**。
+打包机需要网络（首次会下载内置 Python 与依赖，之后走缓存）。
 
 ## 目录
 

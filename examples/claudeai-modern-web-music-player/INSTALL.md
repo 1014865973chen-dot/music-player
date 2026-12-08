@@ -31,8 +31,8 @@ bash examples/claudeai-modern-web-music-player/deploy/build_dmg.sh
 
 ### 前置要求
 
-- macOS 11+，有网络
-- Python ≥ 3.10（官方安装包或 `brew install python@3.12`）——脚本会自动探测常见路径
+- **拿到 dmg 的人**：macOS 11+ 即可，无需安装 Python——app 已内置双架构（Apple Silicon / Intel）Python 运行时
+- **打包的人**：macOS + 网络（首次构建会联网下载内置 Python 与依赖，之后走缓存）
 
 ## 使用要点
 
