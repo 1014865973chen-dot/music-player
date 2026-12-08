@@ -29,7 +29,7 @@ from musicdl import musicdl
 # ---------------------------------------------------------------------------
 # configuration
 # ---------------------------------------------------------------------------
-APP_VERSION = '3.9.0'   # 每次改动 +1（功能 +0.1，修复 +0.0.1）
+APP_VERSION = '3.10.0'   # 每次改动 +1（功能 +0.1，修复 +0.0.1）
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(HERE, 'static')
@@ -445,18 +445,26 @@ def api_settings_set():
     return jsonify(merged)
 
 
-# 抖音热歌榜数据源（内存缓存 1 小时）：
-#   优先 TikHub（需在 settings.json 里配置 tikhub_token，或设环境变量 TIKHUB_TOKEN）；
-#   否则用开源 douyin-hot-hub 的 README 音乐榜。两者都失败时返回旧缓存或空列表。
+# 热门歌单数据源（内存缓存 1 小时），多源合并、按权重交叉排列：
+#   1. 汽水音乐（抖音系）热歌榜 / 新歌榜 —— 免登录，每周更新，短视频神曲浓度最高
+#   2. QQ 音乐热歌榜 / 新歌榜 —— 免登录，每日更新，主流热门
+#   3. TikHub 抖音热搜榜（需 tikhub_token）/ douyin-hot-hub 音乐榜（含素人翻唱）
+# 全部失败时返回旧缓存或空列表。
 _HOT_TTL = 3600
 _hot_cache = {'ts': 0, 'list': []}
 _HOT_HUB_URL = 'https://raw.githubusercontent.com/lonnyzhang423/douyin-hot-hub/main/README.md'
 _HOT_TIKHUB_URL = 'https://api.tikhub.io/api/v1/douyin/app/v3/fetch_music_hot_search_list'
+_QQ_TOPLIST_URL = 'https://c.y.qq.com/v8/fcg-bin/fcg_v8_toplist_cp.fcg'
+_QISHUI_CHART_URL = 'https://api.qishui.com/luna/pc/charts'
+_QISHUA_UA = ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+              '(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36')
 
 
 def _clean_song_name(s):
     s = re.sub(r'[（(][^）)]*[）)]', '', s or '')
-    return s.replace('Cover', ' ').strip(' .·-—@').strip()
+    s = re.sub(r'\[[^\]]*\]', '', s)
+    s = re.sub(r'(feat|ft)\..*$', '', s, flags=re.I)
+    return s.replace('Cover', ' ').strip(' .·-—@/').strip()
 
 
 def _hot_from_hub():
@@ -470,9 +478,57 @@ def _hot_from_hub():
         mm = re.match(r'\s*\d+\.\s*\[([^\]]+)\]\([^)]*\)\s*-\s*(.+)', line)
         if not mm:
             continue
-        name = _clean_song_name(mm.group(1))
+        raw = mm.group(1)
+        name = _clean_song_name(raw)
         artist = _clean_song_name(mm.group(2).split('/')[0])
         if name and len(items) < 20:
+            items.append({'name': name, 'artist': artist})
+    return items
+
+
+def _hot_from_qq(topid, limit=20):
+    '''QQ 音乐公开榜单：topid 26=热歌榜 4=新歌榜（每日更新）'''
+    data = requests.get(
+        _QQ_TOPLIST_URL,
+        params={'topid': topid, 'format': 'json'},
+        headers={'Referer': 'https://y.qq.com/', 'User-Agent': _QISHUA_UA},
+        timeout=15,
+    ).json()
+    items = []
+    for s in (data.get('songlist') or []):
+        x = s.get('data') or {}
+        name = _clean_song_name(x.get('songname'))
+        artist = _clean_song_name('、'.join(
+            i.get('name', '') for i in (x.get('singer') or [])))
+        if name and len(items) < limit:
+            items.append({'name': name, 'artist': artist})
+    return items
+
+
+def _hot_from_qishui(chart_id, limit=20):
+    '''汽水音乐官方榜单（免登录）：热歌榜 / 新歌榜，每周四更新'''
+    now = int(time.time() * 1000)
+    params = {
+        'aid': '386088', 'app_name': 'luna_pc', 'region': 'cn',
+        'geo_region': 'cn', 'os_region': 'cn', 'sim_region': '',
+        'device_id': str(now), 'cdid': '', 'iid': str(now + 1),
+        'version_name': '3.3.0', 'version_code': '30030000',
+        'channel': 'official', 'build_mode': 'master', 'network_carrier': '',
+        'ac': 'wifi', 'tz_name': 'Asia/Shanghai', 'resolution': '',
+        'device_platform': 'windows', 'device_type': 'Windows',
+        'os_version': 'Windows 11', 'fp': str(now),
+    }
+    headers = {'User-Agent': _QISHUA_UA, 'x-luna-background-type': 'foreground',
+               'x-luna-is-background-req': '0', 'x-luna-is-local-user': '1'}
+    data = requests.get(f'{_QISHUI_CHART_URL}/{chart_id}', params=params,
+                        headers=headers, timeout=15).json()
+    items = []
+    for r in ((data.get('chart') or {}).get('track_ranks') or []):
+        t = r.get('track') or {}
+        name = _clean_song_name(t.get('name') or (t.get('album') or {}).get('name'))
+        artist = _clean_song_name('、'.join(
+            a.get('name', '') for a in (t.get('authors') or t.get('artists') or [])))
+        if name and len(items) < limit:
             items.append({'name': name, 'artist': artist})
     return items
 
@@ -514,23 +570,50 @@ def _hot_from_tikhub(token):
     return items
 
 
+def _norm_key(name, artist):
+    return re.sub(r'\s+', '', ((name or '') + (artist or '')).lower())
+
+
 @app.route('/api/hot')
 def api_hot():
     now = time.time()
     if now - _hot_cache['ts'] < _HOT_TTL and _hot_cache['list']:
         return jsonify(_hot_cache['list'])
-    items = []
+
+    def _try(fn, *a, **kw):
+        try:
+            return fn(*a, **kw)
+        except Exception as e:
+            app.logger.warning('hot source failed (%s): %s', fn.__name__, e)
+            return []
+
     token = os.environ.get('TIKHUB_TOKEN') or (SETTINGS.load({}) or {}).get('tikhub_token')
-    if token:
-        try:
-            items = _hot_from_tikhub(token)
-        except Exception as e:
-            app.logger.warning('tikhub hot failed: %s', e)
-    if not items:
-        try:
-            items = _hot_from_hub()
-        except Exception as e:
-            app.logger.warning('douyin-hot-hub failed: %s', e)
+    douyin = _try(_hot_from_tikhub, token) if token else (_try(_hot_from_hub) or [])
+    pools = [
+        (_try(_hot_from_qishui, '7036274230471712007', 20), 2),   # 汽水热歌榜（抖音系）
+        (_try(_hot_from_qq, 26, 20), 2),                          # QQ 热歌榜
+        (douyin, 1),                                              # 抖音热搜/热歌
+        (_try(_hot_from_qishui, '7060812597884869927', 10), 1),   # 汽水新歌榜
+        (_try(_hot_from_qq, 4, 10), 1),                           # QQ 新歌榜
+    ]
+    # 加权轮转：每轮从各池按权重取，交叉排列保证来源多样
+    iters = [(iter(p), w) for p, w in pools if p]
+    seen, items = set(), []
+    while iters and len(items) < 40:
+        progressed = False
+        for it, w in iters:
+            for _ in range(w):
+                try:
+                    song = next(it)
+                except StopIteration:
+                    break
+                progressed = True
+                k = _norm_key(song['name'], song['artist'])
+                if k and k not in seen:
+                    seen.add(k)
+                    items.append(song)
+        if not progressed:
+            break
     if items:
         _hot_cache['ts'] = now
         _hot_cache['list'] = items

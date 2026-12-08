@@ -349,12 +349,12 @@ async function generateRecommend() {
   $('#resultsHead').hidden = true;
   $('#placeholder').hidden = true;
 
-  // 1) 抖音热歌榜：取前 12 首，各搜 1 条
+  // 1) 热门榜单（汽水/QQ/抖音多源合并）：取前 16 首，各搜 1 条
   let hot = [];
   try { hot = await fetch('/api/hot').then(r => r.json()); } catch { hot = []; }
-  hot = (Array.isArray(hot) ? hot : []).slice(0, 12);
+  hot = (Array.isArray(hot) ? hot : []).slice(0, 16);
   const hotGroups = await Promise.all(
-    hot.map(h => searchCollect(`${h.name} ${h.artist || ''}`.trim(), 1, 10000)));
+    hot.map(h => searchCollect(`${h.name} ${h.artist || ''}`.trim(), 1, 12000)));
 
   // 2) 口味种子：收藏艺人 + 搜索历史，不足补内置池
   const personal = [];
@@ -387,7 +387,7 @@ async function generateRecommend() {
 function renderRecommend() {
   const wrap = $('#results');
   wrap.innerHTML = '';
-  $('#recSub').textContent = recTracks.length ? `${recTracks.length} 首 · 抖音热歌 + 你的口味` : '';
+  $('#recSub').textContent = recTracks.length ? `${recTracks.length} 首 · 热门榜单 + 你的口味` : '';
   if (!recTracks.length) {
     $('#resultsHead').hidden = true;
     $('#placeholder').hidden = false;
