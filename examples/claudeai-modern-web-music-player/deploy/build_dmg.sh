@@ -41,6 +41,39 @@ echo "==> 安装依赖到 site-packages（首次较慢，请耐心等待）"
 "$PY" -m pip install --quiet --disable-pip-version-check --target "$RES/site-packages" \
   "musicdl==2.14.2" flask "pywebview==6.2.1"
 
+# ---- 2.5 瘦身：只保留本项目 4 个音源用到的代码/依赖（405M -> ~137M）----
+echo "==> 裁剪无用音源与重型依赖"
+SP="$RES/site-packages"
+# musicdl 只注册咪咕/网易云/酷我/QQ 四个客户端
+cat > "$SP/musicdl/modules/sources/__init__.py" <<'PRUNED'
+'''initialize — pruned for 不如吃茶去: only 4 sources'''
+from .qq import QQMusicClient
+from .kuwo import KuwoMusicClient
+from .migu import MiguMusicClient
+from .netease import NeteaseMusicClient
+from ..utils import BaseModuleBuilder
+from .base import BaseMusicClient, BaseMusicClientKwargs
+
+class MusicClientBuilder(BaseModuleBuilder):
+    REGISTERED_MODULES = {
+        'QQMusicClient'      : QQMusicClient,
+        'NeteaseMusicClient' : NeteaseMusicClient,
+        'MiguMusicClient'    : MiguMusicClient,
+        'KuwoMusicClient'    : KuwoMusicClient,
+    }
+
+BuildMusicClient = MusicClientBuilder().build
+PRUNED
+# 未被裁剪后 __init__ 引用的客户端模块与榜单/歌单聚合模块
+find "$SP/musicdl/modules/sources" -name '*.py' ! -name '__init__.py' \
+  ! -name 'qq.py' ! -name 'kuwo.py' ! -name 'migu.py' ! -name 'netease.py' ! -name 'base.py' -delete
+rm -rf "$SP/musicdl/modules/audiobooks" "$SP/musicdl/modules/common" "$SP/musicdl/modules/thirdpartysites"
+# 重依赖：nodejs_wheel(202M)/av(65M)/ytmusicapi 只在被删客户端里用到
+rm -rf "$SP/nodejs_wheel" "$SP/av" "$SP/ytmusicapi" "$SP/av-"*.dist-info "$SP/nodejs_wheel-"*.dist-info "$SP/ytmusicapi-"*.dist-info
+rm -f "$SP/bin/node" "$SP/bin/npm" "$SP/bin/npx" "$SP/bin/corepack" "$SP/bin/pyav" "$SP/bin/ytmusicapi"
+# 清理源码 pyc 缓存，避免引用已删模块
+find "$SP" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
+
 # ---------------------------------------------------------------- 3. 源码
 cp "$HERE/app.py" "$HERE/gui.py" "$RES/app/"
 cp -R "$HERE/static" "$RES/app/static"
