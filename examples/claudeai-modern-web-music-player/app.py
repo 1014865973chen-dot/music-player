@@ -29,7 +29,7 @@ from musicdl import musicdl
 # ---------------------------------------------------------------------------
 # configuration
 # ---------------------------------------------------------------------------
-APP_VERSION = '3.12.0'   # 每次改动 +1（功能 +0.1，修复 +0.0.1）
+APP_VERSION = '3.13.0'   # 每次改动 +1（功能 +0.1，修复 +0.0.1）
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(HERE, 'static')
@@ -89,8 +89,19 @@ class ClientManager:
     def _build(self):
         cfg = {s: {'search_size_per_source': SEARCH_SIZE_PER_SOURCE, 'disable_print': True}
                for s in SUPPORTED_SOURCES}
+        # 汽水音乐：匿名设备参数已失效（上游 issue #97 同源问题），需在
+        # ~/.buchi_chaqu/settings.json 的 soda_auth 里填入自己抓包登录态才能搜到结果。
+        # 格式见 musicdl docs/Clients.md#SodaMusicClient（cookies/device_id/iid/x_helios/x_medusa）。
+        soda_auth = (SETTINGS.load({}) or {}).get('soda_auth') or ''
+        if soda_auth and 'SodaMusicClient' in cfg:
+            cfg['SodaMusicClient']['default_search_cookies'] = soda_auth
+            cfg['SodaMusicClient']['default_parse_cookies'] = soda_auth
         return musicdl.MusicClient(music_sources=list(SUPPORTED_SOURCES.keys()),
                                    init_music_clients_cfg=cfg)
+
+    def reset(self):
+        with self._lock:
+            self._mc = None
 
     def client(self, source):
         with self._lock:
@@ -164,7 +175,7 @@ class JsonStore:
 HISTORY = JsonStore(HISTORY_FILE)
 FAVORITES = JsonStore(FAVORITES_FILE)
 SETTINGS = JsonStore(SETTINGS_FILE)
-DEFAULT_SETTINGS = {'play_mode': 'list', 'tikhub_token': ''}   # list | one | shuffle
+DEFAULT_SETTINGS = {'play_mode': 'list', 'tikhub_token': '', 'soda_auth': ''}   # list | one | shuffle
 HISTORY_MAX = 15
 
 
@@ -443,6 +454,8 @@ def api_settings_set():
     if merged.get('play_mode') not in ('list', 'one', 'shuffle'):
         merged['play_mode'] = 'list'
     SETTINGS.rewrite(merged)
+    if 'soda_auth' in body:
+        MANAGER.reset()   # 让汽水登录态变更立即生效
     return jsonify(merged)
 
 

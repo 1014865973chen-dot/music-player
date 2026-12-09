@@ -37,6 +37,13 @@ python app.py
 
 - 顶部输入关键词搜索，结果逐条流式出现。
 - 顶部芯片切换音乐源（默认仅咪咕）。
+- **汽水音乐搜索**：上游内置的匿名设备参数已失效（musicdl issue #97 同源），需在 `~/.buchi_chaqu/settings.json` 中填入 `soda_auth` 才能出搜索结果。用 [Reqable](https://reqable.com/zh-CN/) 抓旧版汽水桌面端（≤3.4.0）的登录请求，按 musicdl 文档格式填：
+
+  ```json
+  {"soda_auth": {"cookies": "ttwid=...; sessionid=...", "device_id": "xxx", "iid": "xxx", "x_helios": "xxx", "x_medusa": "xxx"}}
+  ```
+
+  填好保存即可（歌单解析不受影响，匿名可用）。
 - 每行：▷ 播放，⭳ 下载。双击行也可播放。
 - 底部播放条：上一首 / 播放暂停 / 下一首、进度拖动、音量、实时频谱。
 - 「词」按钮打开同步歌词面板；右下角按钮打开下载列表。

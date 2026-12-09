@@ -35,6 +35,13 @@ Use `PORT=8080 python app.py` to pick a different port. Downloaded files are sav
 
 - Type a keyword in the top bar to search; results stream in one by one.
 - Toggle music sources with the chips at the top (only Migu is on by default).
+- **Soda Music (汽水音乐) search** requires your own login: upstream's built-in anonymous device params are no longer accepted (musicdl issue #97). Capture the requests of an old Soda desktop client (≤3.4.0) with [Reqable](https://reqable.com/zh-CN/) and put them into `~/.buchi_chaqu/settings.json` as `soda_auth`:
+
+  ```json
+  {"soda_auth": {"cookies": "ttwid=...; sessionid=...", "device_id": "xxx", "iid": "xxx", "x_helios": "xxx", "x_medusa": "xxx"}}
+  ```
+
+  Playlist parsing works anonymously either way.
 - Each row: ▷ play, ⭳ download. Double-clicking a row also plays it.
 - Bottom player bar: previous / play-pause / next, seek, volume, live spectrum.
 - The "词" button opens the synced lyrics panel; the button in the bottom-right opens the downloads list.
