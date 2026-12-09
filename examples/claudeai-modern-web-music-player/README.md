@@ -7,7 +7,7 @@
 # Soundtrack · 声轨
 
 A modern web-based music **search / download / player** built on top of [musicdl](https://github.com/CharlesPikachu/musicdl).
-Supports NetEase Cloud Music, Kuwo, QQ Music, and Migu. **Only Migu is enabled by default** — the rest are one click away in the UI.
+Supports NetEase Cloud Music, Kuwo, QQ Music, Migu, and Soda Music (汽水音乐). **Only Migu is enabled by default** — the rest are one click away in the UI.
 
 ## Why it doesn't freeze
 

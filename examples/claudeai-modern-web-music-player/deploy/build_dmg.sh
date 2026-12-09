@@ -51,11 +51,12 @@ echo "==> 驱动解释器 $DRV ($("$DRV" --version 2>&1))"
 prune_musicdl() {   # $1 = site-packages 目录
   SP="$1"
   cat > "$SP/musicdl/modules/sources/__init__.py" <<'PRUNED'
-'''initialize — pruned for 不如吃茶去: only 4 sources'''
+'''initialize — pruned for 不如吃茶去: only 5 sources'''
 from .qq import QQMusicClient
 from .kuwo import KuwoMusicClient
 from .migu import MiguMusicClient
 from .netease import NeteaseMusicClient
+from .soda import SodaMusicClient
 from ..utils import BaseModuleBuilder
 from .base import BaseMusicClient, BaseMusicClientKwargs
 
@@ -65,12 +66,13 @@ class MusicClientBuilder(BaseModuleBuilder):
         'NeteaseMusicClient' : NeteaseMusicClient,
         'MiguMusicClient'    : MiguMusicClient,
         'KuwoMusicClient'    : KuwoMusicClient,
+        'SodaMusicClient'    : SodaMusicClient,
     }
 
 BuildMusicClient = MusicClientBuilder().build
 PRUNED
   find "$SP/musicdl/modules/sources" -name '*.py' ! -name '__init__.py' \
-    ! -name 'qq.py' ! -name 'kuwo.py' ! -name 'migu.py' ! -name 'netease.py' ! -name 'base.py' -delete
+    ! -name 'qq.py' ! -name 'kuwo.py' ! -name 'migu.py' ! -name 'netease.py' ! -name 'soda.py' ! -name 'base.py' -delete
   rm -rf "$SP/musicdl/modules/audiobooks" "$SP/musicdl/modules/common" "$SP/musicdl/modules/thirdpartysites"
   find "$SP" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
 }

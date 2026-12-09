@@ -29,7 +29,7 @@ from musicdl import musicdl
 # ---------------------------------------------------------------------------
 # configuration
 # ---------------------------------------------------------------------------
-APP_VERSION = '3.11.0'   # 每次改动 +1（功能 +0.1，修复 +0.0.1）
+APP_VERSION = '3.12.0'   # 每次改动 +1（功能 +0.1，修复 +0.0.1）
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(HERE, 'static')
@@ -63,8 +63,9 @@ SUPPORTED_SOURCES = {
     'NeteaseMusicClient': {'label': '网易云音乐', 'short': 'Netease', 'default': True},
     'KuwoMusicClient':    {'label': '酷我音乐', 'short': 'Kuwo',    'default': True},
     'QQMusicClient':      {'label': 'QQ音乐',   'short': 'QQ',      'default': True},
+    'SodaMusicClient':    {'label': '汽水音乐', 'short': 'Soda',    'default': True},
 }
-SOURCE_ORDER = ['MiguMusicClient', 'NeteaseMusicClient', 'KuwoMusicClient', 'QQMusicClient']
+SOURCE_ORDER = ['MiguMusicClient', 'NeteaseMusicClient', 'KuwoMusicClient', 'QQMusicClient', 'SodaMusicClient']
 
 SEARCH_SIZE_PER_SOURCE = 8       # how many tracks to try to resolve per source
 PER_SOURCE_TIMEOUT = 35          # seconds before a hanging source is abandoned
